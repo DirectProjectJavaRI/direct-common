@@ -1,5 +1,16 @@
 package org.nhindirect.common.crypto.tools.commands;
 
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.security.PublicKey;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
+import org.bouncycastle.asn1.pkcs.IssuerAndSerialNumber;
+import org.bouncycastle.asn1.x509.PrivateKeyPossessionStatement;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder;
+import org.bouncycastle.operator.jcajce.JcaContentVerifierProviderBuilder;
+import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
@@ -18,6 +29,7 @@ import java.security.Security;
 import java.security.Signature;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.List;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -90,39 +102,59 @@ public class PKCS11Commands
             "\r\n\t keyName: The unique name of the secret key.  Place the key name in quotes (\"\") if there are spaces in the name.";
 
     private static final String CREATE_KEY_PAIR = "Creates a new public/private key pair." +
-    		"\r\n  keyName [keySize] " +
+    		"\r\n  keyName [keySize] [algorithm] " +
             "\r\n\t keyName: The key name given to the key pair." +
-            "\r\n\t keySize: Option size of the key (modulus).  If not provided, the size will default to 2048";
+            "\r\n\t keySize: Optional key size.  RSA: modulus length, default 2048.  ML-DSA: 44, 65 (default), or 87.  ML-KEM: 512, 768 (default), or 1024." +
+            "\r\n\t algorithm: Optional key algorithm: RSA (default), ML-DSA, or ML-KEM.  To use the default size, give the algorithm in place of keySize.";
     
-    private static final String EXPORT_PUBLIC_KEY = "Exports the public key of an RSA key pair." +
+    private static final String RSA = "RSA";
+    
+    private static final String ML_DSA = "ML-DSA";
+    
+    private static final String ML_KEM = "ML-KEM";
+    
+    private static final List<String> KEY_PAIR_ALGORITHMS = Arrays.asList(RSA, ML_DSA, ML_KEM);
+    
+    private static final String EXPORT_PUBLIC_KEY = "Exports the public key of a key pair." +
     		"\r\n  keyName [file] " +
             "\r\n\t keyName: The key name given to the key pair." +
             "\r\n\t file: Optional name of the file to export to.  By default, that key name name will be use.";
     
-    private static final String EXPORT_PUB_KEY_CERTIFICATE = "Exports the certificate associated with an RSA key pair." +
+    private static final String EXPORT_PUB_KEY_CERTIFICATE = "Exports the certificate associated with a key pair." +
     		"\r\n  keyName [file] " +
             "\r\n\t keyName: The key name given to the key pair." +
             "\r\n\t file: Optional name of the file to export to.  By default, that key name name will be use.";
     
-    private static final String EXPORT_PRIVATE_KEY = "Exports the private key of an RSA key pair in wrapped format.  NOTE, some devices may not allow exporting of private keys." +
+    private static final String EXPORT_PRIVATE_KEY = "Exports the private key of a key pair in wrapped format.  NOTE, some devices may not allow exporting of private keys." +
     		"\r\n  keyName wrapperKeyName [file] " +
             "\r\n\t keyName: The key name given to the key pair." +
             "\r\n\t wrapperKeyName: The key name given to secret key used to wrap the private key." +    		
             "\r\n\t file: Optional name of the file to export to.  By default, that key name name will be use.";
    
-    private static final String UPDATE_PUB_KEY_CERT = "Updates the certificate associated with an RSA key pair.  The public key MUST match the existing public key.\r\n " +
+    private static final String UPDATE_PUB_KEY_CERT = "Updates the certificate associated with a key pair.  The public key MUST match the existing public key.\r\n " +
     		"\r\n  keyName keyName " +
     		"\r\n\t  certFileName Full path of the certificate file in der format " +      		
-    		"\r\n\t  keyName The key entry name of the RSA key pair that will be updated with the new cert ";
+    		"\r\n\t  keyName The key entry name of the key pair that will be updated with the new cert ";
     
-    private static final String CREATE_CSR = "Creates a certificate signing request using a stored RSA key pair.  Certificates are specific to DirectProject use cases.\r\n " +
-    		"\r\n  keyName commonName subjectAltName keyUsage [additionalRDNattributes]" +
+    private static final String CREATE_CSR = "Creates a certificate signing request using a stored RSA, ML-DSA, or ML-KEM key pair.  Certificates are specific to DirectProject use cases.\r\n " +
+    		"\r\n  keyName commonName subjectAltName keyUsage [additionalRDNattributes] [signingKey=name] [signingCert=file]" +
     		"\r\n\t  keyName The name of the key pair used in the CSR " +     
     		"\r\n\t  commonName The certificate common name attribute used in the subject RDN field.  Do not start with \"CN=\"; it will be assumed. " +    
     		"\r\n\t  subjectAltName The subject alternative name. " +     
-    		"\r\n\t  keyUsage The key usage of the certificate.  Valid value are DigitalSignature, KeyEncipherment, and DualUse" +     
+    		"\r\n\t  keyUsage The key usage of the certificate.  Valid value are DigitalSignature, KeyEncipherment, and DualUse.  "
+    			+ "ML-DSA keys require DigitalSignature and ML-KEM keys require KeyEncipherment." +     
     		"\r\n\t  additionalRDNattributes One or more optional subject RDN fields.  Each of these MUST start with the field name.  "
-    			+ "Example: C=US S=Missouri.  Separate each field with a space.  Use quotes \"\" if a field has a space in the field's value.";
+    			+ "Example: C=US S=Missouri.  Separate each field with a space.  Use quotes \"\" if a field has a space in the field's value." +
+    		"\r\n\t  signingKey Required for ML-KEM keys only, as they cannot sign their own request (RFC 9883).  The name of an RSA or ML-DSA key pair " +
+    			"that already has a certificate issued by the CA.  The subject should be the same as in that certificate." +
+    		"\r\n\t  signingCert Optional file containing the certificate of the signingKey.  By default, the certificate stored with the signingKey is used.";
+
+    private static final String SIGNING_KEY_OPTION = "signingKey=";
+    
+    private static final String SIGNING_CERT_OPTION = "signingCert=";
+    
+    // id-at-statementOfPossession from RFC 9883
+    private static final ASN1ObjectIdentifier STATEMENT_OF_POSSESSION = new ASN1ObjectIdentifier("1.3.6.1.4.1.22112.2.1");
 
     private static final String UNWRAP_KEY = "Checks that a private key can be unwrapped using a protected wrapper AES key\r\n " +
     		"\r\n  wrapperKeyName file " +
@@ -577,12 +609,18 @@ public class PKCS11Commands
 		}
 		
 		final Vector<String> additionalRDNFields = new Vector<String>();
+		String signingKeyName = "";
+		String signingCertFile = "";
 		int cnt = 4;
 		String rdnField;
 		do
 		{
 			rdnField = StringArrayUtil.getOptionalValue(args, cnt++, "");
-			if (!StringUtils.isEmpty(rdnField))
+			if (rdnField.startsWith(SIGNING_KEY_OPTION))
+				signingKeyName = rdnField.substring(SIGNING_KEY_OPTION.length());
+			else if (rdnField.startsWith(SIGNING_CERT_OPTION))
+				signingCertFile = rdnField.substring(SIGNING_CERT_OPTION.length());
+			else if (!StringUtils.isEmpty(rdnField))
 				additionalRDNFields.add(rdnField);
 		} while(!StringUtils.isEmpty(rdnField));
 		
@@ -599,14 +637,77 @@ public class PKCS11Commands
 			final X509Certificate storedCert = (X509Certificate)ks.getCertificate(alias);
 			if (storedCert == null)
 			{
-				System.out.println("Key name " + alias + " does not contain a certificate that can be exported.  This key may not be an RSA key pair.");
+				System.out.println("Key name " + alias + " does not contain a certificate.  This key may not be a key pair.");
 				return;
 			}
 			
 			final PrivateKey privKey = (PrivateKey)ks.getKey(alias, "".toCharArray());
 			if (privKey == null)
 			{
-				System.out.println("Failed to object private key.  This key may not be an RSA key pair.");
+				System.out.println("Failed to obtain private key.  This key may not be a key pair.");
+				return;
+			}
+			
+			final String keyAlgorithm = getPostQuantumAlgorithm(storedCert.getPublicKey());
+			final boolean isMlKem = keyAlgorithm != null && keyAlgorithm.startsWith(ML_KEM);
+			
+			if (isMlKem && keyUsage.compareToIgnoreCase("KeyEncipherment") != 0)
+			{
+				System.out.println(keyAlgorithm + " keys can only be used for KeyEncipherment.");
+				return;
+			}
+			
+			if (keyAlgorithm != null && !isMlKem && keyUsage.compareToIgnoreCase("DigitalSignature") != 0)
+			{
+				System.out.println(keyAlgorithm + " keys can only be used for DigitalSignature.");
+				return;
+			}
+			
+			// ML-KEM keys cannot sign, so the request is signed by another key pair that already has a certificate
+			PrivateKey signingKey = privKey;
+			X509Certificate signingCert = null;
+			if (isMlKem)
+			{
+				if (signingKeyName.isEmpty())
+				{
+					System.out.println(keyAlgorithm + " keys cannot sign a request.  Add " + SIGNING_KEY_OPTION + "name, naming a signing key pair that has a certificate issued by your CA.");
+					return;
+				}
+				
+				signingKey = ks.containsAlias(signingKeyName) ? (PrivateKey)ks.getKey(signingKeyName, "".toCharArray()) : null;
+				if (signingKey == null)
+				{
+					System.out.println("Signing key " + signingKeyName + " does not exist or is not a key pair.");
+					return;
+				}
+				
+				if (signingCertFile.isEmpty())
+					signingCert = (X509Certificate)ks.getCertificate(signingKeyName);
+				else
+				{
+					try (InputStream in = new FileInputStream(signingCertFile))
+					{
+						signingCert = (X509Certificate)CertificateFactory.getInstance("X.509", "BC").generateCertificate(in);
+					}
+				}
+				
+				// a new key pair only has a self signed placeholder certificate, which a CA cannot accept
+				if (signingCert == null || signingCert.getSubjectX500Principal().equals(signingCert.getIssuerX500Principal()))
+				{
+					System.out.println("Signing key " + signingKeyName + " has no certificate issued by a CA.  Use UpdateKeyPairCert or " + SIGNING_CERT_OPTION + "file.");
+					return;
+				}
+				
+				final boolean[] certUsage = signingCert.getKeyUsage();
+				if (certUsage != null && !certUsage[0] && !certUsage[1])
+				{
+					System.out.println("The certificate of signing key " + signingKeyName + " is not allowed to sign.");
+					return;
+				}
+			}
+			else if (!signingKeyName.isEmpty() || !signingCertFile.isEmpty())
+			{
+				System.out.println("signingKey and signingCert only apply to ML-KEM keys.");
 				return;
 			}
 			
@@ -654,11 +755,32 @@ public class PKCS11Commands
 			PKCS10CertificationRequestBuilder builder = new JcaPKCS10CertificationRequestBuilder(subjectPrin, storedCert.getPublicKey());
 			builder.setAttribute(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest, extsGen.generate());
 			
-			JcaContentSignerBuilder csBuilder = new JcaContentSignerBuilder("SHA256withRSA");
-			ContentSigner signer = csBuilder.build(privKey);
+			String signingAlgorithm = keyAlgorithm;
+			if (isMlKem)
+			{
+				final X509CertificateHolder signingHolder = new JcaX509CertificateHolder(signingCert);
+				builder.addAttribute(STATEMENT_OF_POSSESSION, new PrivateKeyPossessionStatement(
+						new IssuerAndSerialNumber(signingHolder.getIssuer(), signingHolder.getSerialNumber()), signingHolder.toASN1Structure()));
+				
+				signingAlgorithm = getPostQuantumAlgorithm(signingCert.getPublicKey());
+				
+				if (!signingHolder.getSubject().equals(X500Name.getInstance(subjectPrin.getEncoded())))
+					System.out.println("Warning: the subject differs from the signing certificate subject " + signingCert.getSubjectX500Principal() + ".  Your CA may reject the request.");
+			}
+			
+			JcaContentSignerBuilder csBuilder = new JcaContentSignerBuilder(signingAlgorithm == null ? "SHA256withRSA" : signingAlgorithm);
+			ContentSigner signer = csBuilder.build(signingKey);
 			
 			// create the CSR
-			final byte[] encodedCSR = builder.build(signer).getEncoded();
+			final PKCS10CertificationRequest request = builder.build(signer);
+			
+			if (isMlKem && !request.isSignatureValid(new JcaContentVerifierProviderBuilder().setProvider("BC").build(signingCert.getPublicKey())))
+			{
+				System.out.println("The signing certificate does not belong to signing key " + signingKeyName + ".");
+				return;
+			}
+			
+			final byte[] encodedCSR = request.getEncoded();
 			
 			final String csrString = "-----BEGIN CERTIFICATE REQUEST-----\r\n"  + Base64.encodeBase64String(encodedCSR) 
 			+ "\r\n-----END CERTIFICATE REQUEST-----";
@@ -680,18 +802,52 @@ public class PKCS11Commands
     public void createKeyPair(String[] args)
 	{
 		final String alias = StringArrayUtil.getRequiredValue(args, 0);
-		final String keySize = StringArrayUtil.getOptionalValue(args, 1, "2048");
+		String keySize = StringArrayUtil.getOptionalValue(args, 1, "");
+		String requestedAlgorithm = StringArrayUtil.getOptionalValue(args, 2, "");
+		
+		// allow the algorithm to be given without a key size
+		if (requestedAlgorithm.isEmpty() && getKeyPairAlgorithm(keySize) != null)
+		{
+			requestedAlgorithm = keySize;
+			keySize = "";
+		}
+		
+		final String algorithm = requestedAlgorithm.isEmpty() ? RSA : getKeyPairAlgorithm(requestedAlgorithm);
+		if (algorithm == null)
+		{
+			System.err.println("Unsupported key algorithm " + requestedAlgorithm + ".  Select one of: " + String.join(", ", KEY_PAIR_ALGORITHMS));
+			return;
+		}
+		
+		final List<String> parameterSizes = algorithm.equals(ML_DSA) ? Arrays.asList("44", "65", "87") :
+			algorithm.equals(ML_KEM) ? Arrays.asList("512", "768", "1024") : null;
+		
+		if (keySize.isEmpty())
+			keySize = algorithm.equals(ML_DSA) ? "65" : algorithm.equals(ML_KEM) ? "768" : "2048";
+		else if (parameterSizes != null && !parameterSizes.contains(keySize))
+		{
+			System.err.println("Incorrect key size " + keySize + " for " + algorithm + ".  Select one of: " + String.join(", ", parameterSizes));
+			return;
+		}
+		
+		// post-quantum algorithm names carry the parameter set
+		final String keyAlgorithm = algorithm.equals(RSA) ? RSA : algorithm + "-" + keySize;
+		
+		// ML-KEM keys cannot sign, so the placeholder certificate of an ML-KEM key pair is signed with ML-DSA
+		final String signingKeyAlgorithm = algorithm.equals(ML_KEM) ? "ML-DSA-65" : keyAlgorithm;
+		final String signatureAlgorithm = algorithm.equals(RSA) ? "SHA256withRSA" : signingKeyAlgorithm;
 				
 		try
 		{
 			
 			// create a local keygen for a private key to sign the certificate
-			final KeyPairGenerator localKeyGen = KeyPairGenerator.getInstance("RSA", "BC");
+			final KeyPairGenerator localKeyGen = KeyPairGenerator.getInstance(signingKeyAlgorithm, "BC");
 			
 			final KeyPair localKeyPair = localKeyGen.generateKeyPair();
 			
-			final KeyPairGenerator keyGen = KeyPairGenerator.getInstance("RSA",mgr.getKS().getProvider().getName());
-			if ("LunaProvider".equalsIgnoreCase(mgr.getKS().getProvider().getName()))
+			final KeyPairGenerator keyGen = KeyPairGenerator.getInstance(keyAlgorithm, mgr.getKS().getProvider().getName());
+			final boolean isLuna = "LunaProvider".equalsIgnoreCase(mgr.getKS().getProvider().getName());
+			if (isLuna && algorithm.equals(RSA))
 			{
 				// Use reflection to avoid compile-time dependency on LunaProvider jar
 				final Class<?> builderClass = Class.forName("com.safenet.crypto.spec.LunaKeyGenParameterSpec$Builder");
@@ -700,12 +856,25 @@ public class PKCS11Commands
 				final Object spec = specBuilt.getClass().getMethod("build").invoke(specBuilt);
 				keyGen.initialize((java.security.spec.AlgorithmParameterSpec) spec);
 			}
-			else
+			else if (algorithm.equals(RSA))
 			{
 				keyGen.initialize(Integer.parseInt(keySize));
 			}
 	        
-	        final KeyPair keyPair = keyGen.generateKeyPair();
+			// the RSA parameter spec above cannot be used for post-quantum keys, so Luna is told to make them extractable here
+			if (isLuna && !algorithm.equals(RSA))
+				setLunaPrivateKeysExtractable(true);
+			
+	        final KeyPair keyPair;
+	        try
+	        {
+	        	keyPair = keyGen.generateKeyPair();
+	        }
+	        finally
+	        {
+				if (isLuna && !algorithm.equals(RSA))
+					setLunaPrivateKeysExtractable(false);
+	        }
 	        // create a self signed certificate
 	        final Calendar start = Calendar.getInstance();
 	        final Calendar end   = Calendar.getInstance();
@@ -725,7 +894,7 @@ public class PKCS11Commands
 	                subject,
 	                keyPair.getPublic());
 	        
-	        final ContentSigner signer = new JcaContentSignerBuilder("SHA256withRSA")
+	        final ContentSigner signer = new JcaContentSignerBuilder(signatureAlgorithm)
 	                .setProvider("BC")
 	                .build(localKeyPair.getPrivate());
 	        
@@ -737,13 +906,48 @@ public class PKCS11Commands
 	        
 	        mgr.getKS().setKeyEntry(alias, keyPair.getPrivate(), "".toCharArray(), new X509Certificate[] {newCACert});
 
-	        System.out.println("Key pair created and stored.");
+	        System.out.println(keyAlgorithm + (algorithm.equals(RSA) ? " " + keySize : "") + " key pair created and stored.");
 		}
 		catch (Exception e)
 		{
 			e.printStackTrace();
 			System.err.println("Failed to generate key pair: " + e.getMessage());
 		}
+	}
+	
+	private static String getKeyPairAlgorithm(String name)
+	{
+		for (String algorithm : KEY_PAIR_ALGORITHMS)
+			if (algorithm.equalsIgnoreCase(name))
+				return algorithm;
+		
+		return null;
+	}
+	
+	/**
+	 * Gets the signature or KEM algorithm name of an ML-DSA or ML-KEM public key, or null for other keys.  The name is taken from the
+	 * key encoding as providers do not all name these algorithms the same way.
+	 */
+	private static String getPostQuantumAlgorithm(PublicKey key)
+	{
+		final ASN1ObjectIdentifier oid = SubjectPublicKeyInfo.getInstance(key.getEncoded()).getAlgorithm().getAlgorithm();
+		
+		if (oid.equals(NISTObjectIdentifiers.id_ml_dsa_44)) return "ML-DSA-44";
+		if (oid.equals(NISTObjectIdentifiers.id_ml_dsa_65)) return "ML-DSA-65";
+		if (oid.equals(NISTObjectIdentifiers.id_ml_dsa_87)) return "ML-DSA-87";
+		if (oid.equals(NISTObjectIdentifiers.id_alg_ml_kem_512)) return "ML-KEM-512";
+		if (oid.equals(NISTObjectIdentifiers.id_alg_ml_kem_768)) return "ML-KEM-768";
+		if (oid.equals(NISTObjectIdentifiers.id_alg_ml_kem_1024)) return "ML-KEM-1024";
+		
+		return null;
+	}
+	
+	private static void setLunaPrivateKeysExtractable(boolean extractable) throws ReflectiveOperationException
+	{
+		// Use reflection to avoid compile-time dependency on LunaProvider jar
+		final Class<?> slotManagerClass = Class.forName("com.safenetinc.luna.LunaSlotManager");
+		final Object slotManager = slotManagerClass.getMethod("getInstance").invoke(null);
+		slotManagerClass.getMethod("setPrivateKeysExtractable", boolean.class).invoke(slotManager, extractable);
 	}
 	
 	private static long generatePositiveRandom()
@@ -850,7 +1054,7 @@ public class PKCS11Commands
 			final X509Certificate storedCert = (X509Certificate)ks.getCertificate(alias);
 			if (storedCert == null)
 			{
-				System.out.println("Key name " + alias + " does not contain a certificate that can be exported.  This key may not be an RSA key pair.");
+				System.out.println("Key name " + alias + " does not contain a certificate that can be exported.  This key may not be a key pair.");
 				return;
 			}
 			
@@ -894,7 +1098,7 @@ public class PKCS11Commands
 			final X509Certificate storedCert = (X509Certificate)ks.getCertificate(keyName);
 			if (storedCert == null)
 			{
-				System.out.println("Key name " + keyName + " does not contain a certificate that can be updated.  This key may not be an RSA key pair.");
+				System.out.println("Key name " + keyName + " does not contain a certificate that can be updated.  This key may not be a key pair.");
 				return;
 			}
 			
